@@ -14,7 +14,8 @@ gleich sein und fällt erst gegen eine andere auf. Darum zählen alle Vergleiche
 Weitere Funktionen: **Bekannte Werbung im laufenden Ton wiedererkennen** (die App schickt den Strom eines Senders in
 Stücken, der Filter nennt jeden bekannten Spot wenige Sekunden nach seinem Beginn samt Ende), **Lernlauf** (der Filter hört
 im Zeitfenster selbst Sender aus der Liste der App, sucht über Tage und Sender hinweg, was sich in der Länge eines Spots
-wiederholt, und legt es als Vorschlag ab; der Ton wird danach verworfen) und **Abschrift** (neue Stücke hört die Leitstelle
+wiederholt, und legt es als Vorschlag ab; der Ton wird danach verworfen), **Mitlernen beim Hören** (was die App beim Hören als Strom schickt, wertet der Filter
+danach genauso aus, je `lernlauf.sitzung_min` ein Stück, und verwirft den Ton; abschaltbar mit `lernlauf.beim_hoeren`, RAD-165) und **Abschrift** (neue Stücke hört die Leitstelle
 mit und ordnet sie ein, das sortiert die Durchsicht). Ein Vorschlag aus dem Lernlauf wirkt, sobald ein Mensch ihn
 bestätigt oder die Einordnung sicher ist: Werbung mit erkanntem Werbenden gibt der Filter selbst frei (`[freigabe]`), unsichere
 bleiben zur Durchsicht, und ein Mensch kann jede Signatur jederzeit verwerfen. Angekündigte Spots und solche aus Schnitt und
@@ -40,7 +41,7 @@ Schema unter `https://<mac>:<vorne>/openapi.json` (über den Vorbau des Macs). J
 | `POST /api/v1/stroeme` | `{quelle, name, art: mp3\|aac}` | 201, Strom |
 | `POST /api/v1/stroeme/{id}/ton?ab=<Sekunde>` | das nächste Stück, lückenlos | `{geprueft_bis, stellen: [{signatur, von, bis, wirkt, werbender, ...}]}` |
 | `GET`, `DELETE /api/v1/stroeme/{id}` | | Stand; beenden (ein stiller Strom endet nach `wiedererkennen.stille_s`) |
-| `GET`, `PUT /api/v1/lernlauf` | `{an, von, bis, gleichzeitig}` | Stand: laufende Sender, nächste, letzte Läufe |
+| `GET`, `PUT /api/v1/lernlauf` | `{an, von, bis, gleichzeitig, beim_hoeren}` | Stand: laufende Sender, nächste, letzte Läufe |
 | `POST /api/v1/lernlauf/jetzt` | `{minuten}` | auch außerhalb des Zeitfensters hören, 0 beendet |
 | `GET /api/v1/signaturen/fach/{pruefen\|wirkt\|verworfen}?ab=0&anzahl=25` | | `{faecher, signaturen}` für die Durchsicht, stückweise |
 | `GET /api/v1/lernlauf/sender?ab=0&anzahl=25` | | `{gesamt, sender}`, stückweise |
