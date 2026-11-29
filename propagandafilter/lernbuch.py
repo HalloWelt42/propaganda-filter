@@ -165,11 +165,13 @@ class Lernbuch:
     def lauf_beenden(self, lauf: str) -> None:
         self._db.execute("update laeufe set beendet = ? where id = ?", (_text(jetzt()), lauf))
 
-    def gehoert(self, lauf: str, quelle: str, sekunden: float, neu: int, bekannte: int) -> None:
+    def gehoert(self, lauf: str | None, quelle: str, sekunden: float, neu: int, bekannte: int) -> None:
+        """Ein ausgewerteter Mitschnitt; ohne `lauf` kam er vom Hören in der App (RAD-165) und zählt nur beim Sender."""
         self._db.execute("update sender set zuletzt = ?, sekunden = sekunden + ?, kandidaten = kandidaten + ?, bekannte = bekannte + ?, fehler = '',"
                          " fehler_am = null where quelle = ?", (_text(jetzt()), sekunden, neu, bekannte, quelle))
-        self._db.execute("update laeufe set sender = sender + 1, sekunden = sekunden + ?, neu = neu + ?, bekannte = bekannte + ? where id = ?",
-                         (sekunden, neu, bekannte, lauf))
+        if lauf:
+            self._db.execute("update laeufe set sender = sender + 1, sekunden = sekunden + ?, neu = neu + ?, bekannte = bekannte + ? where id = ?",
+                             (sekunden, neu, bekannte, lauf))
 
     def gescheitert(self, lauf: str, quelle: str, fehler: str) -> None:
         self._db.execute("update sender set fehler = ?, fehler_am = ? where quelle = ?", (fehler[:300], _text(jetzt()), quelle))
@@ -203,5 +205,7 @@ class Lernbuch:
         self._db.execute("delete from aufnahmen where begonnen < ?", (_text(jetzt() - timedelta(hours=stunden)),))
 
     def name(self, quelle: str) -> str:
-        z = self._db.execute("select name from sender where quelle = ?", (quelle,)).fetchone()
+        """Name des Senders; auch für einen, der nur beim Hören in der App vorkam (dann aus dem Archiv)."""
+        z = self._db.execute("select name from sender where quelle = ?", (quelle,)).fetchone() or \
+            self._db.execute("select name from aufnahmen where quelle = ? order by begonnen desc limit 1", (quelle,)).fetchone()
         return z["name"] if z else quelle

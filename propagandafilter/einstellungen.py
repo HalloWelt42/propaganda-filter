@@ -123,6 +123,8 @@ class Lernlauf(_Modell):
     archiv_h: float = Field(96.0, ge=1, le=1000, description="so lange zurück wird verglichen")
     mindestens_s: float = Field(8.0, ge=3, le=60)
     hoechstens_s: float = Field(65.0, ge=10, le=300)
+    beim_hoeren: bool = Field(True, description="auch was die App beim Hören schickt, nach dem Hören wie einen Mitschnitt auswerten "
+                                                "(RAD-165); längeres Hören in Stücken von sitzung_min")
 
 
 class Leitstelle(_Modell):

@@ -6,21 +6,29 @@ deutlich auffällt oder zwei Fenster nacheinander denselben Beginn nennen; seine
 ganze bekannte Länge. Bricht er früher ab (der Sender blendet aus), endet die Stelle dort.
 
 Zeiten sind Sekunden des Stroms, wie die App sie nennt (`ab` beim ersten Stück).
+
+Mitlernen beim Hören (RAD-165): mit `mitschnitt` legt der Strom den Ton zusätzlich so ab, wie er kommt, und gibt die Datei
+nach `mitschnitt.sitzung_s()` Sekunden Ton oder beim Schließen an `mitschnitt.abgeben` (der Lernlauf wertet sie aus und
+verwirft sie); längeres Hören geht so in Stücken. Ein Fehler beim Ablegen stört die Erkennung nicht.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal
 
 import numpy as np
 
 from .einstellungen import Wiedererkennen
 from .fingerabdruck import RATE, SCHRITT, Treffer, Verzeichnis, abdruecke
+
+log = logging.getLogger(__name__)
 
 Art = Literal["mp3", "aac"]
 FENSTER_S = 4.0
@@ -59,6 +67,15 @@ class _Verdacht:
 
 
 @dataclass
+class Mitschneiden:
+    """Wohin der Ton beim Hören geht und wer ihn auswertet: `abgeben(strom, datei, sekunden)` übernimmt die Datei."""
+
+    ordner: Path
+    sitzung_s: Callable[[], float]
+    abgeben: Callable[[Strom, Path, float], None]
+
+
+@dataclass
 class Strom:
     """Eine Sitzung; `name` ist, was die App als Quelle nennt (Sender)."""
 
@@ -69,6 +86,7 @@ class Strom:
     einstellungen: Callable[[], Wiedererkennen]
     verzeichnis: Callable[[], Verzeichnis]
     bei_fund: Callable[[Strom, Fund], None]
+    mitschnitt: Mitschneiden | None = None
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
     funde: list[Fund] = field(default_factory=list)
     zuletzt: float = field(default_factory=time.monotonic)
@@ -83,6 +101,9 @@ class Strom:
         self._rest = b""
         self.ab: float | None = None
         self._verdacht: dict[str, _Verdacht] = {}
+        self._datei: Path | None = None       # der laufende Mitschnitt beim Hören
+        self._datei_ab = 0                    # ab dieser Probe gehört der Ton in ihn
+        self._stuecke = 0
 
     @property
     def geprueft_bis(self) -> float:
@@ -101,6 +122,7 @@ class Strom:
         if self._prozess.returncode is not None:
             raise StromFehler("Der Ton ließ sich nicht lesen")
         assert self._prozess.stdin is not None
+        self._ablegen(daten)
         try:
             self._prozess.stdin.write(daten)
             await self._prozess.stdin.drain()
@@ -117,7 +139,32 @@ class Strom:
             neu = np.frombuffer(teil[:ganz], np.float32)
             self._ton = np.concatenate([self._ton, neu])
             self._proben += len(neu)
+            if self.mitschnitt and self._datei and (self._proben - self._datei_ab) / RATE >= self.mitschnitt.sitzung_s():
+                self._abgeben()
             await self._pruefen()
+
+    # ----- Mitlernen beim Hören
+
+    def _ablegen(self, daten: bytes) -> None:
+        if not self.mitschnitt:
+            return
+        try:
+            if self._datei is None:
+                self._stuecke += 1
+                self._datei = self.mitschnitt.ordner / f"strom-{self.id}-{self._stuecke}.{self.art}"
+                self._datei_ab = self._proben
+            with self._datei.open("ab") as f:
+                f.write(daten)
+        except OSError as e:
+            log.warning("Mitschnitt %s: %s", self.name, e)
+            self.mitschnitt = None
+
+    def _abgeben(self) -> None:
+        """Den laufenden Mitschnitt zur Auswertung geben; der nächste Ton beginnt einen neuen."""
+        datei, sekunden = self._datei, (self._proben - self._datei_ab) / RATE
+        self._datei = None
+        if datei and self.mitschnitt:
+            self.mitschnitt.abgeben(self, datei, sekunden)
 
     async def _pruefen(self) -> None:
         fenster, takt = int(FENSTER_S * RATE), int(TAKT_S * RATE)
@@ -184,6 +231,7 @@ class Strom:
         if self._prozess and self._prozess.returncode is None:
             self._prozess.kill()
             await self._prozess.wait()
+        self._abgeben()
 
 
 class Stroeme:

@@ -120,9 +120,11 @@ def schnittstelle(quelle: Einstellungsquelle, pruefer: KellerwolkePruefer, auftr
 
     @router.post("/stroeme", response_model=Stromstand, status_code=201)
     async def strom_anlegen(neu: NeuerStrom, app: App) -> Stromstand:
-        """Einen laufenden Strom auf bekannte Spots prüfen; der Ton folgt in Stücken unter /stroeme/{id}/ton."""
+        """Einen laufenden Strom auf bekannte Spots prüfen; der Ton folgt in Stücken unter /stroeme/{id}/ton. Mit
+        `lernlauf.beim_hoeren` lernt der Filter auch daran: nach dem Hören (oder je sitzung_min) wird der Ton wie ein Mitschnitt
+        des Lernlaufs ausgewertet und verworfen."""
         s = Strom(app=app.app, quelle=neu.quelle, name=neu.name, art=neu.art, einstellungen=lambda: quelle.aktuell().wiedererkennen,
-                  verzeichnis=signaturen.verzeichnis, bei_fund=gefunden)
+                  verzeichnis=signaturen.verzeichnis, bei_fund=gefunden, mitschnitt=lernlauf.mithoeren())   # auch daran lernen (RAD-165)
         try:
             return _stand(await stroeme.anlegen(s))
         except StromFehler as f:

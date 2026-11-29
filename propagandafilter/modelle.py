@@ -119,6 +119,7 @@ class Lernlaufstellung(BaseModel):
     von: str | None = Field(None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     bis: str | None = Field(None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     gleichzeitig: int | None = Field(None, ge=1, le=12)
+    beim_hoeren: bool | None = None
 
 
 class Sofortlauf(BaseModel):

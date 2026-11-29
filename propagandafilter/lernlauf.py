@@ -3,6 +3,10 @@
 Welche Sender, sagt die App (mit Grund und Gewicht); der Lauf nimmt die wichtigsten, die am längsten nicht dran waren. Ein
 Mitschnitt wird eine Sitzung lang aufgenommen, ausgewertet und verworfen; es bleiben seine Abdrücke (für Vergleiche über
 Tage) und die Ausschnitte der Kandidaten. Ein Kandidat wirkt nirgends, bis ein Mensch ihn bestätigt.
+
+Mitlernen beim Hören (RAD-165): was die App beim Hören als Strom schickt, legt der Strom ab (strom.Mitschneiden) und gibt es
+hier ab; ausgewertet wird es wie ein Mitschnitt des Laufs, mit derselben Suche über das Archiv, und danach verworfen. So
+lernt der Filter auch an Sendern, die gerade gehört werden, und zu jeder Tageszeit.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from .klang import KlangFehler, dekodieren
 from .lernbuch import Grund, Lauf, Lernbuch, Lernsender, jetzt
 from .mitschnitt import Mitschnitt, MitschnittFehler, Titelzeile, mitschneiden
 from .signaturen import SignaturFehler, Signaturbuch
+from .strom import Mitschneiden, Strom
 from .wiederholung import Archiv, Aufnahme, Kandidat, ausduennen, suchen
 
 log = logging.getLogger(__name__)
@@ -55,6 +60,8 @@ class Lernstand(BaseModel):
     gleichzeitig: int
     laeuft: bool = Field(description="gerade wird gehört (Zeitfenster oder von Hand gestartet)")
     sofort_bis: str | None = Field(None, description="von Hand gestartet, bis dahin")
+    beim_hoeren: bool = Field(True, description="lernt auch an dem, was die App beim Hören schickt (RAD-165)")
+    mitgehoert: int = Field(0, description="so viele Mitschnitte vom Hören warten auf die Auswertung oder laufen")
     laufend: list[Laufend]
     sender: int
     stunden: float
@@ -110,6 +117,7 @@ class Lernlauf:
         self._lauf: str | None = None
         self._takt: asyncio.Task[None] | None = None
         self._sofort_bis: datetime | None = None
+        self.mitgehoert = 0                 # so viele Mitschnitte vom Hören warten auf die Auswertung oder laufen
 
     # ----- von außen
 
@@ -127,6 +135,35 @@ class Lernlauf:
         self._sofort_bis = datetime.fromtimestamp(time.time() + minuten * 60).astimezone() if minuten else None
         self.pruefen()
 
+    def mithoeren(self) -> Mitschneiden | None:
+        """Für einen neuen Strom der App: wohin sein Ton geht, damit der Filter auch beim Hören lernt (aus: None)."""
+        return Mitschneiden(self.arbeit, lambda: self._e().lernlauf.sitzung_min * 60, self._abgegeben) if self._e().lernlauf.beim_hoeren else None
+
+    def _abgegeben(self, strom: Strom, datei: Path, sekunden: float) -> None:
+        if sekunden < ZU_KURZ_S:
+            datei.unlink(missing_ok=True)
+            return
+        self.mitgehoert += 1
+        a = asyncio.create_task(self._mitgehoert(strom.quelle, strom.name, datei))
+        self._aufgaben.add(a)
+        a.add_done_callback(self._aufgaben.discard)
+
+    async def _mitgehoert(self, quelle: str, name: str, datei: Path) -> None:
+        try:
+            async with self._auswerten:
+                dauer, neu, bekannte = await asyncio.to_thread(self._werten, quelle, name, datei, lambda _dauer: [], "")
+            self.buch.gehoert(None, quelle, dauer, neu, bekannte)
+            log.info("Beim Hören gelernt: %s, %.0f s Ton, %d neu, %d bekannt", name, dauer, neu, bekannte)
+            if neu:
+                self._bei_ende()
+        except (MitschnittFehler, KlangFehler) as f:
+            log.info("Beim Hören nicht ausgewertet: %s (%s)", name, f)
+        except Exception:
+            log.exception("Mitlernen %s", name)
+        finally:
+            datei.unlink(missing_ok=True)
+            self.mitgehoert -= 1
+
     def soll_laufen(self) -> bool:
         e = self._e().lernlauf
         sofort = self._sofort_bis is not None and jetzt() < self._sofort_bis
@@ -137,7 +174,8 @@ class Lernlauf:
         sofort = self._sofort_bis if self._sofort_bis and jetzt() < self._sofort_bis else None
         return Lernstand(
             an=e.an, von=e.von, bis=e.bis, gleichzeitig=e.gleichzeitig, laeuft=bool(self._horcher) or self.soll_laufen(),
-            sofort_bis=sofort.isoformat(timespec="seconds") if sofort else None, sender=z.sender, stunden=z.stunden,
+            sofort_bis=sofort.isoformat(timespec="seconds") if sofort else None, beim_hoeren=e.beim_hoeren, mitgehoert=self.mitgehoert,
+            sender=z.sender, stunden=z.stunden,
             archiv_stunden=z.archiv_stunden, laeufe=self.buch.laeufe(), naechste=[s.name for s in self.buch.naechste(8, set(self._horcher))],
             laufend=[Laufend(quelle=h.sender.quelle, name=h.sender.name, grund=h.sender.grund, seit=h.seit.isoformat(timespec="seconds"),
                              schritt=h.schritt, sekunden=round(h.mitschnitt.laeuft_s), titel=h.mitschnitt.titel) for h in self._horcher.values()])
@@ -178,7 +216,8 @@ class Lernlauf:
             h.schritt = "wartet auf die Auswertung"
             async with self._auswerten:
                 h.schritt = "wird ausgewertet"
-                dauer, neu, bekannte = await asyncio.to_thread(self._werten, h.sender, h.mitschnitt, lauf)
+                dauer, neu, bekannte = await asyncio.to_thread(self._werten, h.sender.quelle, h.sender.name, h.mitschnitt.datei,
+                                                               h.mitschnitt.zeilen, lauf)
             self.buch.gehoert(lauf, h.sender.quelle, dauer, neu, bekannte)
         except (MitschnittFehler, KlangFehler) as f:
             self.buch.gescheitert(lauf, h.sender.quelle, str(f))
@@ -191,26 +230,27 @@ class Lernlauf:
 
     # ----- Auswertung (eigener Faden)
 
-    def _werten(self, s: Lernsender, m: Mitschnitt, lauf: str) -> tuple[float, int, int]:
-        """(Dauer, neue Kandidaten, schon bekannte Werbung)"""
+    def _werten(self, quelle: str, name: str, datei: Path, zeilen: Callable[[float], list[Titelzeile]],
+                lauf: str) -> tuple[float, int, int]:
+        """(Dauer, neue Kandidaten, schon bekannte Werbung); `lauf` leer: vom Hören in der App."""
         e = self._e()
-        x = dekodieren(m.datei)
+        x = dekodieren(datei)
         dauer = len(x) / RATE
         if dauer < ZU_KURZ_S:
             raise MitschnittFehler(f"nur {dauer:.0f} s Ton")
         h, t = abdruecke_lang(x)
-        bekannt = self._bekannte(h, t, s)
-        ich = Aufnahme(str(uuid.uuid4()), s.quelle, dauer, *ausduennen(h, t))
+        bekannt = self._bekannte(h, t, quelle, name)
+        ich = Aufnahme(str(uuid.uuid4()), quelle, dauer, *ausduennen(h, t))
         kandidaten = suchen(ich, Archiv([*self.buch.archiv(), ich]), mindestens_s=e.lernlauf.mindestens_s, hoechstens_s=e.lernlauf.hoechstens_s)
-        titel, neu = m.zeilen(dauer), 0
+        titel, neu = zeilen(dauer), 0
         for k in kandidaten:
             if ist_musik(k, titel, dauer) or any(min(k.bis, b) - max(k.von, a) > 0.5 * k.dauer for a, b in bekannt):
                 continue
-            neu += self._ablegen(s, m.datei, k, lauf)
-        self.buch.merken(ich, s.name)
+            neu += self._ablegen(quelle, name, datei, k, lauf)
+        self.buch.merken(ich, name)
         return dauer, neu, len(bekannt)
 
-    def _bekannte(self, h: np.ndarray, t: np.ndarray, s: Lernsender) -> list[tuple[float, float]]:
+    def _bekannte(self, h: np.ndarray, t: np.ndarray, quelle: str, name: str) -> list[tuple[float, float]]:
         """Wo schon bekannte Werbung lief; zählt als Treffer an diesem Sender."""
         e, v = self._e().wiedererkennen, self.signaturen.verzeichnis()
         laengen = dict(zip(v.spots, v.laengen))
@@ -225,21 +265,21 @@ class Lernlauf:
         aus = []
         for (spot, beginn), n in treffer.items():
             if n * FENSTER_SCHRITT_S >= 0.5 * (laengen[spot] - FENSTER_S):        # der größte Teil lief, nicht nur ein gemeinsamer Jingle
-                self.signaturen.treffer(spot, s.quelle, s.name)
+                self.signaturen.treffer(spot, quelle, name)
                 aus.append((float(beginn), beginn + laengen[spot]))
         return aus
 
-    def _ablegen(self, s: Lernsender, ton: Path, k: Kandidat, lauf: str) -> bool:
+    def _ablegen(self, quelle: str, name: str, ton: Path, k: Kandidat, lauf: str) -> bool:
         try:
             kennung = self.signaturen.gleiche(ton, (k.von, k.bis), self._e().wiedererkennen)
             neu = kennung is None
             if kennung is None:
-                kennung = self.signaturen.aufnehmen(ton, k.von, k.bis, quelle=s.name, app="", herkunft="lernlauf", fassung="",
-                                                    auftrag=lauf, quelle_kennung=s.quelle).id
+                kennung = self.signaturen.aufnehmen(ton, k.von, k.bis, quelle=name, app="", herkunft="lernlauf", fassung="",
+                                                    auftrag=lauf, quelle_kennung=quelle).id
         except (SignaturFehler, KlangFehler) as f:
-            log.warning("Kandidat %s %.1f: %s", s.name, k.von, f)
+            log.warning("Kandidat %s %.1f: %s", name, k.von, f)
             return False
-        self.signaturen.treffer(kennung, s.quelle, s.name)
+        self.signaturen.treffer(kennung, quelle, name)
         for quelle in (v.quelle for v in k.vorkommen):
             self.signaturen.treffer(kennung, quelle, self.buch.name(quelle))
         return neu
